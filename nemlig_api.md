@@ -1259,215 +1259,186 @@ The EAN is only available in `structuredData.@graph` (schema.org `Product` → `
 
 ## Order History API
 
-> The rebuilt site loads order history from `productbff/api/web/orderHistory/orders/{open,delivered,featured,<id>}`
-> (seen in the frontend bundle, not yet verified with a logged-in session). The endpoints below are what the CLI uses.
+Since the site rebuild, order history is served by `productbff` on `webapi.prod.knl.nemlig.it`. As with
+[Search](#search-api), only `Authorization: Bearer <access_token>` is needed (no cookies or XSRF); the token
+must come from a logged-in session. Without it the endpoints return `401`.
 
-### Get Order History List
+- Money is always `{"value": <øre>, "currency": "DKK"}`, e.g. `52200` = 522,00 kr.
+- Dates are ISO-8601 UTC, e.g. `"2026-01-04T06:00:00Z"`.
+- Orders are identified by their **order number** (`id`, as shown on the site). `hyperionId` is the internal ID
+  used by the [legacy endpoints](#legacy-order-endpoints).
 
-Retrieves a paginated list of previous orders.
+### Order Summary Object
 
-#### Request
-
-```http
-GET https://www.nemlig.com/webapi/order/GetBasicOrderHistory?skip=0&take=10
-```
-
-#### Headers
-
-```
-Accept: application/json, text/plain, */*
-Authorization: Bearer <access_token>
-X-XSRF-TOKEN: <xsrf-token>
-X-Correlation-Id: <uuid4>
-Device-Size: desktop
-Platform: web
-Version: 11.201.0
-```
-
-#### Query Parameters
-
-| Parameter | Type | Description |
-|-----------|------|-------------|
-| `skip` | number | Number of orders to skip (pagination offset) |
-| `take` | number | Number of orders to return per page |
-
-#### Response (Success - 200)
-
-The response contains an `Orders` array and a `NumberOfPages` field for pagination:
+Shared by the open, delivered and featured endpoints.
 
 ```json
 {
-  "Orders": [
-    {
-      "Status": 4,
-      "OrderNumber": "2024-12345678",
-      "Total": 604.48,
-      "SubTotal": 574.48,
-      "OrderDate": "2025-11-25T06:07:18Z",
-      "Id": 12345678,
-      "DeliveryAddress": {
-        "FirstName": "Anders",
-        "MiddleName": null,
-        "LastName": "And",
-        "StreetName": "Vesterbrogade",
-        "HouseNumber": 42,
-        "HouseNumberLetter": "",
-        "Floor": "2.",
-        "Side": "TV",
-        "Door": "",
-        "PostalCode": 1620,
-        "PostalDistrict": "København V",
-        "CompanyName": null,
-        "MobileNumber": "+4512345678",
-        "PhoneNumber": null,
-        "ContactPerson": null,
-        "IsEmptyAddress": false,
-        "Name": "Anders And"
-      },
-      "DeliveryTime": {
-        "Start": "2025-11-27T17:00:00Z",
-        "End": "2025-11-27T20:00:00Z"
-      },
-      "HasInvoice": true,
-      "IsEditable": false,
-      "CanRepeat": true,
-      "IsMealBox": false
-    }
-  ],
-  "NumberOfPages": 20
+  "id": "1012345678",
+  "hyperionId": "12345678",
+  "price": { "value": 52200, "currency": "DKK" },
+  "editDeadline": "2026-01-02T22:00:00Z",
+  "timeslotInterval": { "start": "2026-01-04T06:00:00Z", "end": "2026-01-04T08:00:00Z" },
+  "deliveryInterval": null,
+  "deliveryTime": null,
+  "orderStatus": "Reorder",
+  "deliveryType": "Attended",
+  "deliveryProgress": 1,
+  "thumbnail": null
 }
 ```
 
-#### Order Status Values
+| Field | Description |
+|-------|-------------|
+| `id` | Order number; used in the detail URL |
+| `hyperionId` | Internal order ID (the legacy API's `Id`) |
+| `price` | Order total |
+| `timeslotInterval` | Delivery timeslot (UTC) |
+| `orderStatus` | Only `Reorder` (delivered) has been observed |
+| `thumbnail` | `[{source, accessibilityText}]`, only populated by `featured` |
 
-| Status | Description |
-|--------|-------------|
-| `4` | Delivered |
-| `2` | Processing |
-| `1` | Pending |
+`deliveryInterval` and `deliveryTime` were `null` in all samples; they are probably set for open orders (unconfirmed).
 
-#### Response Fields
+---
 
-| Field | Type | Description |
-|-------|------|-------------|
-| `Orders` | array | Array of order objects |
-| `NumberOfPages` | number | Total pages available for pagination |
+### Get Open Orders
 
-#### Order Object Fields
+```http
+GET https://webapi.prod.knl.nemlig.it/productbff/api/web/orderHistory/orders/open
+```
 
-| Field | Type | Description |
-|-------|------|-------------|
-| `Id` | number | Internal order ID (use for GetOrderHistory) |
-| `OrderNumber` | string | Display order number (YYYY-XXXXXXXX format) |
-| `Status` | number | Order status code |
-| `Total` | number | Total order amount including delivery |
-| `SubTotal` | number | Order amount excluding delivery (line items total) |
-| `OrderDate` | string | When order was placed (ISO 8601) |
-| `DeliveryAddress` | object | Delivery address details |
-| `DeliveryTime` | object | Delivery window (Start/End times) |
-| `HasInvoice` | boolean | Whether invoice is available |
-| `IsEditable` | boolean | Whether order can still be modified |
-| `CanRepeat` | boolean | Whether order can be repeated |
-| `IsMealBox` | boolean | Whether order contains meal boxes |
+Response: `{"orders": [<OrderSummary>]}`. No pagination or `totalCount`. Only observed empty, so the shape is
+assumed to match delivered orders.
+
+---
+
+### Get Delivered Orders
+
+```http
+GET https://webapi.prod.knl.nemlig.it/productbff/api/web/orderHistory/orders/delivered?skip=0&take=40
+```
+
+| Parameter | Description |
+|-----------|-------------|
+| `skip` | Pagination offset (default `0`) |
+| `take` | Page size (default `40`) |
+
+Response: `{"totalCount": 42, "orders": [<OrderSummary>]}`.
+
+---
+
+### Get Featured Order
+
+```http
+GET https://webapi.prod.knl.nemlig.it/productbff/api/web/orderHistory/orders/featured
+```
+
+Response: `{"order": <OrderSummary>}`, the latest order with `thumbnail` populated. Used on the homepage.
 
 ---
 
 ### Get Order Details
 
-Retrieves detailed line items for a specific order.
-
-#### Request
-
 ```http
-GET https://www.nemlig.com/webapi/v2/order/GetOrderHistory/{orderId}
+GET https://webapi.prod.knl.nemlig.it/productbff/api/web/orderHistory/orders/<order-number>
 ```
 
-#### Example
-
-```http
-GET https://www.nemlig.com/webapi/v2/order/GetOrderHistory/12345678
-```
-
-#### Path Parameters
-
-| Parameter | Type | Description |
-|-----------|------|-------------|
-| `orderId` | number | Order ID from GetBasicOrderHistory response |
-
-#### Headers
-
-Same as Get Order History List.
+The path takes the order number (`id`). Passing `hyperionId` returns `404`.
 
 #### Response (Success - 200)
 
-The response contains a `Lines` array with all products from the order:
-
 ```json
 {
-  "Lines": [
+  "id": "1012345678",
+  "hyperionId": "12345678",
+  "orderStatus": "Reorder",
+  "deliveryType": "Attended",
+  "price": { "value": 52200, "currency": "DKK" },
+  "timeslotInterval": { "start": "2026-01-04T06:00:00Z", "end": "2026-01-04T08:00:00Z" },
+  "coupons": [],
+  "meals": [],
+  "products": [
     {
-      "ProductNumber": "5064654",
-      "ProductName": "Black Coffee Blend Supreme",
-      "Quantity": 2.0,
-      "Unit": "Stk.",
-      "Description": "400 g / hele bønner / Black Coffee Roasters",
-      "AverageItemPrice": 90.0,
-      "Amount": 180.0,
-      "OriginalAmount": 199.9,
-      "GroupName": "Kaffe, hele bønner",
-      "MainGroupName": "Drikke",
-      "ImageUrl": "https://www.nemlig.com/scommerce/images/black-coffee-blend-supreme.jpg?i=_wXk7Acc/5064654&w=150",
-      "ProductUrl": "black-coffee-blend-supreme-5064654",
-      "CampaignName": "Fast mixtilbud",
-      "HasCampaign": true,
-      "IsAdjusted": false,
-      "RefundedAmount": 0.0,
-      "IsMealBox": false
-    },
-    {
-      "ProductNumber": "5070417",
-      "ProductName": "Cocio kakaomælk (dåse)",
-      "Quantity": 1.0,
-      "Unit": "Stk.",
-      "Description": "12 x 0,25 l / Classic",
-      "AverageItemPrice": 119.0,
-      "Amount": 119.0,
-      "OriginalAmount": 119.0,
-      "GroupName": "Kakaomælk",
-      "MainGroupName": "Drikke",
-      "ImageUrl": "https://www.nemlig.com/scommerce/images/cocio-kakaomaelk-daase.jpg?i=dbnbFqFc/5070417&w=150",
-      "ProductUrl": "cocio-kakaomaelk-daase-5070417",
-      "CampaignName": "",
-      "HasCampaign": false,
-      "IsAdjusted": false,
-      "RefundedAmount": 0.0,
-      "IsMealBox": false
+      "category": "Mejeri",
+      "products": [
+        {
+          "id": "701025",
+          "title": "Cocio Original",
+          "shortDescription": "6 x 25 cl",
+          "image": { "source": "https://product-images.nemlig.io/701025.webp", "accessibilityText": "..." },
+          "price": { "value": 5990, "currency": "DKK" },
+          "discount": null,
+          "quantity": 2,
+          "originalProduct": null
+        }
+      ]
     }
-  ]
+  ],
+  "adjustments": [],
+  "summary": {
+    "itemCount": 31,
+    "itemTotal": { "value": 50000, "currency": "DKK" },
+    "feeDepositCount": 3,
+    "feeDeposit": { "value": 300, "currency": "DKK" },
+    "feePackagingCount": 1,
+    "feePackaging": { "value": 500, "currency": "DKK" },
+    "feeDelivery": { "value": 3900, "currency": "DKK" },
+    "feeCard": { "value": 0, "currency": "DKK" },
+    "discountCoupon": { "value": 0, "currency": "DKK" },
+    "discountNemligAccount": { "value": 2500, "currency": "DKK" },
+    "total": { "value": 52200, "currency": "DKK" },
+    "vatPercentage": 25,
+    "vat": { "value": 10440, "currency": "DKK" }
+  },
+  "deliveryDetails": {
+    "customerId": 1234567,
+    "deliveryAddress": {
+      "companyName": "",
+      "contactPerson": "Anders And",
+      "streetName": "Vesterbrogade",
+      "houseNumber": "42",
+      "houseNumberLetter": "",
+      "floor": "",
+      "side": "",
+      "postalCode": "1620",
+      "city": "København V"
+    },
+    "deliveryMessage": "",
+    "deliveryDoorCode": null,
+    "deliveryPlacement": "None",
+    "collectDeposits": false
+  },
+  "invoiceUrl": "https://www.nemlig.com/webapi/order/GetPdf?orderid=12345678"
 }
 ```
 
-#### Line Item Fields
+#### Order Line Fields
 
-| Field | Type | Description |
-|-------|------|-------------|
-| `ProductNumber` | string | Product ID |
-| `ProductName` | string | Product name |
-| `Quantity` | number | Quantity ordered |
-| `Unit` | string | Unit of measure (Stk., Kg., etc.) |
-| `Description` | string | Product description/variant |
-| `AverageItemPrice` | number | Price per item (may reflect campaign price) |
-| `Amount` | number | Total line amount |
-| `OriginalAmount` | number | Original price before discounts |
-| `GroupName` | string | Product sub-category |
-| `MainGroupName` | string | Product main category |
-| `ImageUrl` | string | Product thumbnail URL |
-| `ProductUrl` | string | Product page URL path |
-| `CampaignName` | string | Campaign name if applicable |
-| `HasCampaign` | boolean | Whether item had a campaign discount |
-| `IsAdjusted` | boolean | Whether quantity was adjusted (e.g., out of stock) |
-| `RefundedAmount` | number | Refund amount if item was adjusted |
-| `IsMealBox` | boolean | Whether item is a meal box |
+| Field | Description |
+|-------|-------------|
+| `id` | Product ID |
+| `title`, `shortDescription` | Product name and size |
+| `price` | **Line total** (not unit price). Unit price = `price.value / quantity` |
+| `discount` | Amount saved on the line, or `null` |
+| `quantity` | Integer quantity |
+| `originalProduct` | Only on `adjustments[]`: the replaced product plus `adjustmentType` (e.g. `Substituted`) |
+
+**Notes:**
+- `products[]` is grouped by category; the sum of all line `price.value` equals `summary.itemTotal`.
+- `itemTotal + fees − discounts = total`, where fees are `feeDelivery`, `feeDeposit`, `feePackaging`, `feeCard`.
+- The invoice PDF is at `invoiceUrl` (keyed on `hyperionId`).
+
+---
+
+### Legacy Order Endpoints
+
+The CLI used these before the site rebuild. As of December 2026 they still return `200` for a logged-in session
+(session cookies are enough), but the site no longer calls them.
+
+| Endpoint | Description |
+|----------|-------------|
+| `GET https://www.nemlig.com/webapi/order/GetBasicOrderHistory?skip=0&take=10` | `{Orders: [...], NumberOfPages}`. Each order has `Id` (= `hyperionId`), `OrderNumber` (= `id`) and `Total` in kroner (float) |
+| `GET https://www.nemlig.com/webapi/v2/order/GetOrderHistory/<hyperionId>` | One order with `Lines[]`, `SubTotal`, `ShippingPrice`, `Total`, ... Order numbers return `404` |
 
 ---
 

@@ -25,6 +25,7 @@ import threading
 import time
 import uuid
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 import argcomplete
@@ -417,12 +418,9 @@ class ProductNotFoundError(Exception):
     pass
 
 
-# Order status codes from the API
-ORDER_STATUS_MAP = {
-    1: "Pending",
-    2: "Processing",
-    4: "Delivered",
-}
+class OrderNotFoundError(Exception):
+    """Raised when an order cannot be found."""
+    pass
 
 
 # Maximum orders to scan when looking up by ID
@@ -634,31 +632,50 @@ def add_to_basket(auth: AuthTokens, product_id: str, quantity: int = 1) -> dict:
     return resp.json()
 
 
-def get_order_history(auth: AuthTokens, skip: int = 0, take: int = 10) -> dict:
-    """Get paginated list of past orders."""
-    headers = get_common_headers()
-    headers["Authorization"] = f"Bearer {get_bearer_token(auth)}"
-    headers["X-XSRF-TOKEN"] = auth.xsrf_token
-
-    params = {"skip": skip, "take": take}
+def get_open_orders(auth: AuthTokens) -> list:
+    """Get orders that have not been delivered yet."""
     resp = auth.session.get(
-        f"{BASE_URL}/webapi/order/GetBasicOrderHistory", headers=headers, params=params
+        f"{PRODUCT_API_URL}/web/orderHistory/orders/open", headers=product_api_headers(auth)
+    )
+    resp.raise_for_status()
+    return resp.json().get("orders", [])
+
+
+def get_delivered_orders(auth: AuthTokens, skip: int = 0, take: int = 10) -> dict:
+    """Get a page of delivered orders: {"totalCount": int, "orders": [...]}."""
+    resp = auth.session.get(
+        f"{PRODUCT_API_URL}/web/orderHistory/orders/delivered",
+        headers=product_api_headers(auth),
+        params={"skip": skip, "take": take},
     )
     resp.raise_for_status()
     return resp.json()
 
 
-def get_order_details(auth: AuthTokens, order_id: int) -> dict:
-    """Get detailed line items for a specific order."""
-    headers = get_common_headers()
-    headers["Authorization"] = f"Bearer {get_bearer_token(auth)}"
-    headers["X-XSRF-TOKEN"] = auth.xsrf_token
+def get_order_details(auth: AuthTokens, order_id: str) -> dict:
+    """
+    Get an order with its lines, by order number.
 
+    Also accepts the internal ID used by the old order API ("hyperionId"), which
+    is resolved via recent delivered orders.
+
+    Raises:
+        OrderNotFoundError: If no order matches.
+    """
     resp = auth.session.get(
-        f"{BASE_URL}/webapi/v2/order/GetOrderHistory/{order_id}", headers=headers
+        f"{PRODUCT_API_URL}/web/orderHistory/orders/{order_id}", headers=product_api_headers(auth)
     )
-    resp.raise_for_status()
-    return resp.json()
+    if resp.status_code != 404:
+        resp.raise_for_status()
+        return resp.json()
+
+    recent = get_delivered_orders(auth, take=MAX_ORDER_HISTORY_LOOKUP).get("orders", [])
+    order_number = next((o["id"] for o in recent if o.get("hyperionId") == order_id), None)
+    if order_number is None:
+        raise OrderNotFoundError(
+            f"Order {order_id} not found (checked last {MAX_ORDER_HISTORY_LOOKUP} orders)."
+        )
+    return get_order_details(auth, order_number)
 
 
 def get_product_details(auth: AuthTokens, product_id: str) -> dict:
@@ -806,79 +823,76 @@ def format_list_summary(items: list, budget: float) -> str:
     return "\n".join(lines)
 
 
-def format_order_summary(order: dict) -> str:
+def money(amount: dict | None) -> float:
+    """Convert a productbff money object ({"value": øre}) to kroner."""
+    return (amount or {}).get("value", 0) / 100
+
+
+def format_interval(interval: dict | None) -> str:
+    """Format a UTC {start, end} interval as local 'YYYY-MM-DD HH:MM-HH:MM'."""
+    if not interval or not interval.get("start") or not interval.get("end"):
+        return "N/A"
+    start = datetime.fromisoformat(interval["start"]).astimezone()
+    end = datetime.fromisoformat(interval["end"]).astimezone()
+    return f"{start:%Y-%m-%d %H:%M}-{end:%H:%M}"
+
+
+def format_order_summary(order: dict, status: str) -> str:
     """Format an order for the history list view."""
-    order_num = order.get("OrderNumber", "Unknown")
-    order_id = order.get("Id", "")
-    total = order.get("Total", 0)
-    status_code = order.get("Status", 0)
-    order_date = order.get("OrderDate", "")
-
-    # Parse date for display (ISO format: 2025-11-25T06:07:18Z)
-    if order_date:
-        date_part = order_date.split("T")[0]
-    else:
-        date_part = "Unknown"
-
-    status = ORDER_STATUS_MAP.get(status_code, f"Status {status_code}")
-
-    # Delivery time window
-    delivery_time = order.get("DeliveryTime", {})
-    delivery_start = delivery_time.get("Start", "")
-    delivery_end = delivery_time.get("End", "")
-    if delivery_start and delivery_end:
-        # Extract time part (HH:MM)
-        start_time = delivery_start.split("T")[1][:5] if "T" in delivery_start else ""
-        end_time = delivery_end.split("T")[1][:5] if "T" in delivery_end else ""
-        delivery_date = delivery_start.split("T")[0] if "T" in delivery_start else ""
-        delivery_str = f"{delivery_date} {start_time}-{end_time}"
-    else:
-        delivery_str = "N/A"
-
-    return f"  [{order_id}] {order_num} - {date_part} - {total:.2f} kr - {status} - Delivery: {delivery_str}"
+    order_num = order.get("id", "Unknown")
+    total = money(order.get("price"))
+    delivery = format_interval(order.get("timeslotInterval"))
+    return f"  [{order_num}] {total:.2f} kr - {status} - Delivery: {delivery}"
 
 
 def format_order_line(line: dict) -> str:
-    """Format an order line item for display."""
-    name = line.get("ProductName", "Unknown")
-    quantity = line.get("Quantity", 0)
-    amount = line.get("Amount", 0)
-    avg_price = line.get("AverageItemPrice", 0)
-    product_num = line.get("ProductNumber", "")
-    description = line.get("Description", "")
-    has_campaign = line.get("HasCampaign", False)
+    """Format an order line item for display. The line price is the line total."""
+    name = line.get("title", "Unknown")
+    description = line.get("shortDescription", "")
+    quantity = line.get("quantity", 0)
+    amount = money(line.get("price"))
+    unit_price = amount / quantity if quantity else 0
+    offer = " [OFFER]" if line.get("discount") else ""
+    return (
+        f"  [{line.get('id', '')}] {name} - {description} "
+        f"x{quantity} @ {unit_price:.2f} kr = {amount:.2f} kr{offer}"
+    )
 
-    campaign_str = " [OFFER]" if has_campaign else ""
-    return f"  [{product_num}] {name} - {description} x{quantity:.0f} @ {avg_price:.2f} kr = {amount:.2f} kr{campaign_str}"
 
-
-def format_order_details(order: dict, lines: list) -> str:
+def format_order_details(order: dict) -> str:
     """Format full order details with line items."""
-    output = []
+    summary = order.get("summary", {})
+    lines = [line for group in order.get("products", []) for line in group.get("products", [])]
+    adjustments = order.get("adjustments", [])
+    fees = sum(
+        money(summary.get(key))
+        for key in ("feeDelivery", "feeDeposit", "feePackaging", "feeCard")
+    )
+    discounts = money(summary.get("discountCoupon")) + money(summary.get("discountNemligAccount"))
+    title = f"Order {order.get('id', 'Unknown')}"
 
-    order_num = order.get("OrderNumber", "Unknown")
-    order_id = order.get("Id", "")
-    total = order.get("Total", 0)
-    subtotal = order.get("SubTotal", 0)
-    delivery_fee = total - subtotal
-
-    output.append(f"Order {order_num}")
-    output.append("=" * (len(f"Order {order_num}")))
-    output.append("")
-    output.append(f"Order ID:     {order_id}")
-    output.append(f"Subtotal:     {subtotal:.2f} kr")
-    output.append(f"Delivery:     {delivery_fee:.2f} kr")
-    output.append(f"Total:        {total:.2f} kr")
-    output.append("")
-    output.append(f"Items ({len(lines)}):")
-
-    for line in lines:
-        output.append(format_order_line(line))
-
-    # Calculate totals from lines
-    line_total = sum(line.get("Amount", 0) for line in lines)
-    output.append("")
-    output.append(f"  Lines total: {line_total:.2f} kr")
+    output = [
+        title,
+        "=" * len(title),
+        "",
+        f"Delivery:     {format_interval(order.get('timeslotInterval'))}",
+        f"Items:        {money(summary.get('itemTotal')):.2f} kr",
+        f"Fees:         {fees:.2f} kr",
+    ]
+    if discounts:
+        output.append(f"Discounts:    -{abs(discounts):.2f} kr")
+    output += [
+        f"Total:        {money(summary.get('total')):.2f} kr",
+        "",
+        f"Items ({len(lines)}):",
+        *[format_order_line(line) for line in lines],
+    ]
+    if adjustments:
+        output += ["", f"Adjustments ({len(adjustments)}):"]
+        for line in adjustments:
+            original = line.get("originalProduct") or {}
+            replaced = f" (replaces {original.get('title', 'unknown')})" if original else ""
+            output.append(format_order_line(line) + replaced)
 
     return "\n".join(output)
 
@@ -1058,47 +1072,34 @@ def cmd_history(auth: AuthTokens, args: argparse.Namespace) -> int:
     limit = args.limit
 
     if order_id:
-        # Show details for specific order
         print(f"Fetching order {order_id}...", file=sys.stderr)
-
-        # Get order summary from recent history
-        history = get_order_history(auth, skip=0, take=MAX_ORDER_HISTORY_LOOKUP)
-        orders = history.get("Orders", [])
-        order = None
-        for o in orders:
-            if o.get("Id") == order_id:
-                order = o
-                break
-
-        if not order:
-            print(
-                f"Order {order_id} not found in last {MAX_ORDER_HISTORY_LOOKUP} orders.",
-                file=sys.stderr,
-            )
+        try:
+            order = get_order_details(auth, order_id)
+        except OrderNotFoundError as e:
+            print(f"Error: {e}", file=sys.stderr)
             return 1
 
-        # Get line items
-        details = get_order_details(auth, order_id)
-        lines = details.get("Lines", [])
-
         print()
-        print(format_order_details(order, lines))
+        print(format_order_details(order))
     else:
-        # List recent orders
         print("Fetching order history...", file=sys.stderr)
-        history = get_order_history(auth, skip=0, take=limit)
-        orders = history.get("Orders", [])
-        num_pages = history.get("NumberOfPages", 1)
+        open_orders = get_open_orders(auth)
+        delivered = get_delivered_orders(auth, take=limit)
+        orders = [(o, "Open") for o in open_orders] + [
+            (o, "Delivered") for o in delivered.get("orders", [])
+        ]
+        orders = orders[:limit]
+        total_count = len(open_orders) + delivered.get("totalCount", 0)
 
         if not orders:
             print("No orders found.")
             return 0
 
-        print(f"\nOrder History ({len(orders)} orders, {num_pages} pages total):\n")
-        for order in orders:
-            print(format_order_summary(order))
+        print(f"\nOrder History ({len(orders)} of {total_count} orders):\n")
+        for order, status in orders:
+            print(format_order_summary(order, status))
 
-        print("\nUse 'history ORDER_ID' to see order details.")
+        print("\nUse 'history ORDER_NUMBER' to see order details.")
 
     return 0
 
@@ -2611,7 +2612,7 @@ Examples:
 
     # History command
     history_parser = subparsers.add_parser("history", help="Show order history")
-    history_parser.add_argument("order_id", nargs="?", type=int, help="Order ID for details (optional)")
+    history_parser.add_argument("order_id", nargs="?", help="Order number for details (optional)")
     history_parser.add_argument("-l", "--limit", type=int, default=10, help="Max orders to show (default: 10)")
 
     # List command with subcommands
