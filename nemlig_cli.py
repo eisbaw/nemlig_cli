@@ -382,7 +382,9 @@ PRODUCE_LABELS = {
 
 
 BASE_URL = "https://www.nemlig.com"
-SEARCH_API_URL = "https://webapi.prod.knl.nemlig.it/searchgateway/api"
+PRODUCT_API_URL = "https://webapi.prod.knl.nemlig.it/productbff/api"
+
+TOKEN_REFRESH_MARGIN = 30
 
 
 @dataclass
@@ -390,7 +392,24 @@ class AuthTokens:
     """Authentication tokens for Nemlig API."""
     xsrf_token: str
     bearer_token: str
+    bearer_expires_at: float
     session: requests.Session
+
+
+def fetch_bearer_token(session: requests.Session) -> tuple[str, float]:
+    """Fetch a bearer token for the session, returning it with its expiry time."""
+    headers = get_common_headers()
+    resp = session.get(f"{BASE_URL}/webapi/Token", headers=headers)
+    resp.raise_for_status()
+    token_data = resp.json()
+    return token_data["access_token"], time.time() + token_data["expires_in"]
+
+
+def get_bearer_token(auth: AuthTokens) -> str:
+    """Return a valid bearer token, refreshing it if it is about to expire."""
+    if time.time() > auth.bearer_expires_at - TOKEN_REFRESH_MARGIN:
+        auth.bearer_token, auth.bearer_expires_at = fetch_bearer_token(auth.session)
+    return auth.bearer_token
 
 
 class ProductNotFoundError(Exception):
@@ -474,11 +493,7 @@ def login(username: str, password: str) -> AuthTokens:
             raise Exception(f"Login failed: {login_result}")
 
         # Get fresh tokens after login
-        headers["X-Correlation-Id"] = str(uuid.uuid4())
-        resp = session.get(f"{BASE_URL}/webapi/Token", headers=headers)
-        resp.raise_for_status()
-        token_data = resp.json()
-        bearer_token = token_data["access_token"]
+        bearer_token, bearer_expires_at = fetch_bearer_token(session)
 
         # Get fresh XSRF token
         resp = session.get(f"{BASE_URL}/webapi/AntiForgery", headers=headers)
@@ -491,92 +506,104 @@ def login(username: str, password: str) -> AuthTokens:
 
     spinner.stop("Connected!")
 
-    return AuthTokens(xsrf_token=xsrf_token, bearer_token=bearer_token, session=session)
+    return AuthTokens(
+        xsrf_token=xsrf_token,
+        bearer_token=bearer_token,
+        bearer_expires_at=bearer_expires_at,
+        session=session,
+    )
 
 
-def get_app_settings(auth: AuthTokens) -> dict:
-    """Get app settings including timestamps needed for search."""
-    headers = get_common_headers()
-    headers["Authorization"] = f"Bearer {auth.bearer_token}"
-    headers["X-XSRF-TOKEN"] = auth.xsrf_token
-
-    resp = auth.session.get(f"{BASE_URL}/webapi/v2/AppSettings/Website", headers=headers)
-    resp.raise_for_status()
-    return resp.json()
+UNIT_TYPE_LABELS = {"Volume": "Ltr.", "Weight": "Kg.", "Pieces": "Stk."}
+SEARCH_AD_CARD_ALLOWANCE = 5
 
 
-def get_page_settings(auth: AuthTokens) -> dict:
-    """Get page settings including timeslot info needed for search."""
-    headers = get_common_headers()
-    headers["Authorization"] = f"Bearer {auth.bearer_token}"
-    headers["X-XSRF-TOKEN"] = auth.xsrf_token
+def parse_markdown_fields(markdown: str) -> list[dict]:
+    """Parse '**Key:** Value' lines from product detail markdown."""
+    return [
+        {"Name": name.strip(), "Value": value.strip()}
+        for name, value in re.findall(r"\*\*([^*]+?):\*\*\s*(.+)", markdown)
+    ]
 
-    # First get app settings to get initial timestamp
-    settings = get_app_settings(auth)
-    timeslot_utc = "2025120216-180-1020"  # Default fallback
 
-    # Get page JSON which contains timeslot info
-    params = {"GetAsJson": "1", "d": "1"}
-    resp = auth.session.get(f"{BASE_URL}/", headers=headers, params=params)
-    resp.raise_for_status()
-    data = resp.json()
+def normalize_product(product: dict) -> dict:
+    """
+    Convert a productbff product to the PascalCase shape used throughout the CLI.
 
-    page_settings = data.get("Settings", {})
-    if page_settings.get("TimeslotUtc"):
-        timeslot_utc = page_settings["TimeslotUtc"]
+    The basket API still returns PascalCase with prices in kroner, so search and
+    details results are mapped to match. productbff prices are in øre.
+    """
+    tracking = product.get("tracking") or {}
+    description = product.get("description") or ""
+    brand = (
+        product.get("brandName")
+        or tracking.get("item_brand")
+        or (re.split(r"\s*/\s*", description)[-1] if "/" in description else "")
+    )
+    breadcrumbs = [b.get("title", "") for b in product.get("breadcrumbs") or []]
+    category = breadcrumbs[0] if len(breadcrumbs) > 1 else tracking.get("item_category", "")
+    subcategory = breadcrumbs[1] if len(breadcrumbs) > 2 else tracking.get("item_category2", "")
+    images = [product.get("image")] + (product.get("images") or [])
+    image_url = next((i["source"] for i in images if i and i.get("source")), "")
+    price_per_unit = product.get("pricePerUnit") or {}
+    unit = product.get("unitOfMeasure") or UNIT_TYPE_LABELS.get(price_per_unit.get("unitType"), "")
+    unit_price = (price_per_unit.get("value") or 0) / 100
+    unit_label = f"kr./{unit}" if unit else "kr."
+    available = (product.get("availability") or {}).get("type") == "Available"
 
     return {
-        "timestamp": settings.get("CombinedProductsAndSitecoreTimestamp", ""),
-        "timeslotUtc": timeslot_utc,
-        "deliveryZoneId": page_settings.get("DeliveryZoneId", 1),
-        "userId": page_settings.get("UserId", ""),
+        "Id": product.get("id", ""),
+        "Name": product.get("title", "Unknown"),
+        "Brand": brand,
+        "Description": description,
+        "Category": category,
+        "SubCategory": subcategory,
+        "Price": (product.get("price") or 0) / 100,
+        "UnitPriceCalc": unit_price,
+        "UnitPriceLabel": unit_label,
+        "UnitPrice": f"{unit_price:.2f} {unit_label}".replace(".", ",", 1),
+        "CampaignText": [line.get("text", "") for line in product.get("campaignLines") or []],
+        "Availability": {"IsAvailableInStock": available, "IsDeliveryAvailable": available},
+        "Labels": [c.get("text", "") for c in product.get("certificates") or []],
+        "Attributes": parse_markdown_fields(product.get("detailGeneral") or ""),
+        "Text": re.sub(r"[#*]", "", product.get("detailDescription") or ""),
+        "PrimaryImage": image_url,
+        "Url": f"produkt/{product.get('id', '')}",
+    }
+
+
+def product_api_headers(auth: AuthTokens) -> dict:
+    """Headers for the productbff API, which only needs the bearer token."""
+    return {
+        "Accept": "application/json, text/plain, */*",
+        "Authorization": f"Bearer {get_bearer_token(auth)}",
+        "User-Agent": get_common_headers()["User-Agent"],
     }
 
 
 def search_products(auth: AuthTokens, query: str, limit: int = 10) -> list:
     """
-    Search for products on nemlig.com using the full search API.
+    Search for products on nemlig.com.
 
-    Returns a list of product dictionaries.
+    Returns a list of product dictionaries (see normalize_product).
     """
-    page_settings = get_page_settings(auth)
-
-    headers = {
-        "Accept": "application/json, text/plain, */*",
-        "Authorization": f"Bearer {auth.bearer_token}",
-        "X-Correlation-Id": str(uuid.uuid4()),
-        "Referer": f"{BASE_URL}/",
-        "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36",
-    }
-
-    params = {
-        "query": query,
-        "take": limit,
-        "skip": 0,
-        "recipeCount": 0,
-        "timestamp": page_settings["timestamp"],
-        "timeslotUtc": page_settings["timeslotUtc"],
-        "deliveryZoneId": page_settings["deliveryZoneId"],
-    }
-
-    # Add user favorites if logged in
-    if page_settings.get("userId"):
-        params["includeFavorites"] = page_settings["userId"]
-
-    resp = auth.session.get(f"{SEARCH_API_URL}/search", headers=headers, params=params)
+    # Ad cards are interleaved with products and count towards "take"
+    params = {"query": query, "take": limit + SEARCH_AD_CARD_ALLOWANCE, "skip": 0}
+    resp = auth.session.get(
+        f"{PRODUCT_API_URL}/v2/web/search/products",
+        headers=product_api_headers(auth),
+        params=params,
+    )
     resp.raise_for_status()
-    data = resp.json()
-
-    # Full search returns products in Products.Products structure
-    products_data = data.get("Products", {})
-    products = products_data.get("Products", [])
-    return products
+    items = resp.json().get("searchResult", {}).get("items", [])
+    products = [normalize_product(i["product"]) for i in items if i.get("type") == "product"]
+    return products[:limit]
 
 
 def get_basket(auth: AuthTokens) -> dict:
     """Get the current shopping basket."""
     headers = get_common_headers()
-    headers["Authorization"] = f"Bearer {auth.bearer_token}"
+    headers["Authorization"] = f"Bearer {get_bearer_token(auth)}"
     headers["X-XSRF-TOKEN"] = auth.xsrf_token
 
     resp = auth.session.get(f"{BASE_URL}/webapi/basket/GetBasket", headers=headers)
@@ -591,7 +618,7 @@ def add_to_basket(auth: AuthTokens, product_id: str, quantity: int = 1) -> dict:
     removes the product; there is no separate remove endpoint.
     """
     headers = get_common_headers()
-    headers["Authorization"] = f"Bearer {auth.bearer_token}"
+    headers["Authorization"] = f"Bearer {get_bearer_token(auth)}"
     headers["X-XSRF-TOKEN"] = auth.xsrf_token
     headers["Referer"] = f"{BASE_URL}/"
 
@@ -610,7 +637,7 @@ def add_to_basket(auth: AuthTokens, product_id: str, quantity: int = 1) -> dict:
 def get_order_history(auth: AuthTokens, skip: int = 0, take: int = 10) -> dict:
     """Get paginated list of past orders."""
     headers = get_common_headers()
-    headers["Authorization"] = f"Bearer {auth.bearer_token}"
+    headers["Authorization"] = f"Bearer {get_bearer_token(auth)}"
     headers["X-XSRF-TOKEN"] = auth.xsrf_token
 
     params = {"skip": skip, "take": take}
@@ -624,7 +651,7 @@ def get_order_history(auth: AuthTokens, skip: int = 0, take: int = 10) -> dict:
 def get_order_details(auth: AuthTokens, order_id: int) -> dict:
     """Get detailed line items for a specific order."""
     headers = get_common_headers()
-    headers["Authorization"] = f"Bearer {auth.bearer_token}"
+    headers["Authorization"] = f"Bearer {get_bearer_token(auth)}"
     headers["X-XSRF-TOKEN"] = auth.xsrf_token
 
     resp = auth.session.get(
@@ -636,57 +663,19 @@ def get_order_details(auth: AuthTokens, order_id: int) -> dict:
 
 def get_product_details(auth: AuthTokens, product_id: str) -> dict:
     """
-    Get detailed product information using the GetAsJson endpoint.
-
-    First searches for the product to get its URL, then fetches the full details.
+    Get detailed product information.
 
     Raises:
-        ProductNotFoundError: If product_id is not found or details unavailable.
+        ProductNotFoundError: If product_id is not found.
     """
-    # First, search to get the product URL (required because URL contains product name slug)
-    products = search_products(auth, product_id, limit=5)
-
-    # Find the exact product by ID
-    product_url = None
-    for p in products:
-        if p.get("Id") == product_id:
-            product_url = p.get("Url")
-            break
-
-    if not product_url:
-        raise ProductNotFoundError(
-            f"Product {product_id} not found. "
-            f"Search returned {len(products)} products but none matched ID."
-        )
-
-    # Get page settings for timeslot
-    page_settings = get_page_settings(auth)
-
-    headers = get_common_headers()
-    headers["Authorization"] = f"Bearer {auth.bearer_token}"
-    headers["X-XSRF-TOKEN"] = auth.xsrf_token
-
-    params = {
-        "GetAsJson": "1",
-        "t": page_settings["timeslotUtc"],
-        "d": "1",
-    }
-
-    resp = auth.session.get(f"{BASE_URL}/{product_url}", headers=headers, params=params)
-    resp.raise_for_status()
-    data = resp.json()
-
-    # Extract product details from content array
-    content = data.get("content", [])
-    for item in content:
-        if item.get("TemplateName") == "productdetailspot":
-            return item
-
-    template_names = [item.get("TemplateName", "unknown") for item in content]
-    raise ProductNotFoundError(
-        f"Product {product_id}: No 'productdetailspot' in response. "
-        f"Found templates: {template_names}"
+    resp = auth.session.get(
+        f"{PRODUCT_API_URL}/web/productDetails/{product_id}",
+        headers=product_api_headers(auth),
     )
+    if resp.status_code == 404:
+        raise ProductNotFoundError(f"Product {product_id} not found.")
+    resp.raise_for_status()
+    return normalize_product(resp.json()["product"])
 
 
 def strip_html_tags(html: str) -> str:
@@ -920,12 +909,8 @@ def format_product_details(product: dict) -> str:
     lines.append(f"Price:       {price:.2f} kr ({unit_price:.2f} {unit_label})")
 
     # Campaign info
-    campaign = product.get("Campaign")
-    if campaign:
-        campaign_type = campaign.get("Type", "")
-        min_qty = campaign.get("MinQuantity", 0)
-        campaign_price = campaign.get("TotalPrice", 0)
-        lines.append(f"Campaign:    {min_qty} for {campaign_price:.2f} kr ({campaign_type})")
+    for campaign_text in product.get("CampaignText", []):
+        lines.append(f"Campaign:    {campaign_text}")
 
     # Availability
     availability = product.get("Availability", {})

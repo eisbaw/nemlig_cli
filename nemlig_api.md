@@ -75,7 +75,8 @@ Same as Step 1.
 }
 ```
 
-**Note:** The JWT token expires in 300 seconds (5 minutes).
+**Note:** The JWT token expires in 300 seconds (5 minutes). Call this endpoint again with the same
+session to refresh it; after login, the refreshed token stays logged in.
 
 ---
 
@@ -231,136 +232,149 @@ if __name__ == "__main__":
 | `/webapi/user/GetCurrentUser` | GET | Get current user info |
 | `/webapi/basket/GetBasket` | GET | Get shopping basket |
 | `/webapi/Order/DeliverySpot` | GET | Get delivery time slots |
-| `/webapi/v2/AppSettings/Website` | GET | Get app settings |
+| `/webapi/v2/AppSettings/Website` | GET | Get app settings (no longer needed for search) |
 
 ---
 
 ## Search API
 
-The search functionality uses a separate API gateway at `webapi.prod.knl.nemlig.it`.
+Search goes through the API gateway at `webapi.prod.knl.nemlig.it`. Since the site rebuild (observed December 2026)
+(Angular SSR), full search is served by `productbff`; `searchgateway` is only used for autocomplete.
 
-### Quick Search (Autocomplete)
-
-Returns search suggestions and category matches as user types.
-
-#### Request
-
-```http
-GET https://webapi.prod.knl.nemlig.it/searchgateway/api/quick?query=<search-term>&correlationId=<correlation-id>
-```
-
-#### Headers
+All gateway endpoints authenticate with the bearer token alone. No cookies, `X-Correlation-Id` or
+custom headers are needed; without the token they return `401 Jwt is missing`.
 
 ```
 Accept: application/json, text/plain, */*
 Authorization: Bearer <access_token>
-X-Correlation-Id: <uuid4>
-Referer: https://www.nemlig.com/
-User-Agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36
 ```
 
-#### Query Parameters
+### Quick Search (Autocomplete)
 
-| Parameter | Description |
-|-----------|-------------|
-| `query` | Search term |
-| `correlationId` | Sitecore correlation ID (from app settings) |
+Returns search suggestions and category matches as the user types.
+
+#### Request
+
+```http
+GET https://webapi.prod.knl.nemlig.it/searchgateway/api/quick?query=<search-term>
+```
 
 #### Response
 
 ```json
 {
-  "SearchQuery": "cocio",
+  "SearchQuery": "mælk",
   "Categories": [
     {
-      "Name": "Cocio",
-      "Url": "/dagligvarer/brands/cocio"
+      "Name": "Minimælk",
+      "Url": "/dagligvarer/mejeri/maelk-floede/minimaelk"
     }
   ],
-  "Suggestions": ["cocio", "cocopops", "coconut"]
+  "Suggestions": ["mælk", "minimælk", "letmælk"]
 }
 ```
 
 ---
 
-### Full Search
-
-Returns detailed product results with pagination, facets, and recipes.
+### Product Search
 
 #### Request
 
 ```http
-GET https://webapi.prod.knl.nemlig.it/searchgateway/api/search?query=<search-term>&take=20&skip=0&recipeCount=3&timestamp=<timestamp>&timeslotUtc=<timeslot>&deliveryZoneId=<zone>&includeFavorites=<user-id>&TimeSlotId=<slot-id>
+GET https://webapi.prod.knl.nemlig.it/productbff/api/v2/web/search/products?query=<search-term>&take=80&skip=0&timeslotId=<timeslot-id>
 ```
-
-#### Headers
-
-Same as Quick Search.
 
 #### Query Parameters
 
 | Parameter | Description | Example |
 |-----------|-------------|---------|
-| `query` | Search term | `cocio` |
-| `take` | Number of results per page | `20` |
+| `query` | Search term (a product ID also works) | `mælk` |
+| `take` | Number of items, **including ad cards** | `80` |
 | `skip` | Pagination offset | `0` |
-| `recipeCount` | Number of recipes to include | `3` |
-| `timestamp` | Combined products/Sitecore timestamp | `j0gWvnwu-IP-Qx3wu` |
-| `timeslotUtc` | Delivery timeslot | `2025120216-180-1020` |
-| `deliveryZoneId` | Delivery zone ID | `1` |
-| `includeFavorites` | User ID for favorites | `<user-id>` |
-| `TimeSlotId` | Time slot ID | `2111891` |
+| `timeslotId` | Optional. Delivery timeslot, see [Timeslot](#timeslot) | `1234567` |
 
 #### Response
 
 ```json
 {
-  "Products": {
-    "Products": [
+  "searchResult": {
+    "items": [
       {
-        "Id": "5070417",
-        "Name": "Cocio kakaomælk (dåse)",
-        "Brand": "Cocio",
-        "Category": "Drikke",
-        "SubCategory": "Kakaomælk",
-        "Url": "cocio-kakaomaelk-daase-5070417",
-        "Price": 119.0,
-        "UnitPriceCalc": 9.92,
-        "UnitPriceLabel": "kr/stk",
-        "Description": "12 x 0,25 l / Classic",
-        "PrimaryImage": "https://nemlig.com//scommerce/images/cocio-kakaomaelk-daase.jpg?i=dbnbFqFc/5070417",
-        "Availability": {
-          "IsDeliveryAvailable": true,
-          "IsAvailableInStock": true
-        },
-        "DiscountItem": false,
-        "Favorite": false,
-        "Labels": [],
-        "Campaign": null
-      }
+        "type": "product",
+        "product": {
+          "id": "701012",
+          "url": "701012",
+          "title": "Letmælk 1,5% øko.",
+          "description": "1 l / Arla ØKO",
+          "price": 1395,
+          "priceOriginal": null,
+          "priceDiscount": null,
+          "pricePerUnit": { "value": 1395, "unitType": "Volume" },
+          "unitOfMeasure": "Ltr.",
+          "currency": "DKK",
+          "labelFreshnessDays": 5,
+          "labelHighlighted": null,
+          "certificates": [{ "type": "dkOrganic", "text": "Øko (dansk)" }],
+          "campaignLines": [],
+          "campaignBadge": null,
+          "quantity": 0,
+          "quantityLimit": null,
+          "isFavorite": false,
+          "isInShoppingList": false,
+          "availability": {
+            "type": "Available",
+            "nextAvailableDate": "0001-01-01T00:00:00Z",
+            "reasonMessage": []
+          },
+          "tracking": {
+            "item_category": "Mejeri-og-aeg",
+            "item_category2": "Maelk",
+            "item_category3": "Letmaelk",
+            "item_brand": "Arla",
+            "price": "13.95"
+          },
+          "image": {
+            "source": "https://product-images.nemlig.io/701012.webp",
+            "accessibilityText": "Billede af Letmælk 1,5% øko."
+          }
+        }
+      },
+      { "type": "adCard", "ad": { "tagId": "...", "page": "...", "path": "...", "banners": [] } }
     ],
-    "Start": 0,
-    "NumFound": 4
+    "productsTotalCount": 110,
+    "recipesTotalCount": 22
   },
-  "Facets": {
-    "NumFound": 4,
-    "SortingList": [
-      {"Title": "Ingen valgt", "UrlName": "default", "IsSelected": true},
-      {"Title": "Billigst", "UrlName": "price", "IsSelected": false}
-    ],
-    "FacetGroups": [...]
-  },
-  "Recipes": [
-    {
-      "Id": "fd79688d-0b8b-4d63-98f9-57fe94073e29",
-      "Name": "Cocioshake med topping",
-      "Url": "/opskrifter/cocioshake-topping-98003783",
-      "TotalTime": "10 min",
-      "NumberOfPersons": 2
-    }
-  ]
+  "structuredData": { "...": "schema.org, ignore" }
 }
 ```
+
+#### Product Fields
+
+| Field | Description |
+|-------|-------------|
+| `id` | Product ID, also the product page path: `https://www.nemlig.com/produkt/<id>` |
+| `title` | Product name |
+| `description` | Size and brand, `/`-separated, e.g. `1 l / Arla ØKO` |
+| `price`, `priceOriginal`, `priceDiscount` | **Øre** (integer). `priceOriginal`/`priceDiscount` are set on offers |
+| `pricePerUnit` | `value` in øre per unit; `unitType` is `Volume`, `Weight` or `Pieces` |
+| `campaignLines[]` | `{text: "Mix 3 stk. 48,-", campaignType: "Mix"}` |
+| `availability.type` | `Available` or `SoldOut` |
+| `quantity` | Amount already in the basket |
+| `tracking.item_brand` | Brand, often empty in search results (there is no `brandName` here) |
+
+**Notes:**
+- `items[]` interleaves `adCard` entries with products; filter on `type == "product"`.
+- Prices here are in øre, unlike the basket API, which returns kroner.
+
+---
+
+### Timeslot
+
+`productbff` endpoints accept an optional timeslot ID (`timeslotId` or `timeslot`). The site takes it from
+`GetBasket` → `DeliveryTimeSlot.Id` (a numeric string such as `"1234567"`). Anonymous requests return the
+same results with or without it. Whether it changes prices or availability for a reserved slot is unconfirmed.
+
+The `TimeslotUtc` format (`2026010112-60-180`) is from the old page-data API and is not used by `productbff`.
 
 ---
 
@@ -644,39 +658,19 @@ Same as Add to Basket.
 ### Search Example: Python
 
 ```python
-def search_products(session: requests.Session, query: str, bearer_token: str) -> dict:
+def search_products(session: requests.Session, query: str, bearer_token: str) -> list:
     """Search for products on nemlig.com"""
-
-    # Get app settings for timestamps
-    settings_resp = session.get(f"{BASE_URL}/webapi/v2/AppSettings/Website")
-    settings = settings_resp.json()
-
-    # Get page settings for timeslotUtc (not available in AppSettings)
-    page_resp = session.get(f"{BASE_URL}/?GetAsJson=1&d=1")
-    page_settings = page_resp.json().get("Settings", {})
-
-    headers = {
-        "Accept": "application/json, text/plain, */*",
-        "Authorization": f"Bearer {bearer_token}",
-        "X-Correlation-Id": str(uuid.uuid4()),
-        "Referer": "https://www.nemlig.com/",
-        "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36",
-    }
-
-    # Full search
-    search_url = "https://webapi.prod.knl.nemlig.it/searchgateway/api/search"
-    search_params = {
-        "query": query,
-        "take": 20,
-        "skip": 0,
-        "recipeCount": 0,
-        "timestamp": settings.get("CombinedProductsAndSitecoreTimestamp", ""),
-        "timeslotUtc": page_settings.get("TimeslotUtc", ""),
-        "deliveryZoneId": page_settings.get("DeliveryZoneId", 1),
-    }
-    search_resp = session.get(search_url, headers=headers, params=search_params)
-
-    return search_resp.json()
+    resp = session.get(
+        "https://webapi.prod.knl.nemlig.it/productbff/api/v2/web/search/products",
+        headers={
+            "Accept": "application/json, text/plain, */*",
+            "Authorization": f"Bearer {bearer_token}",
+        },
+        params={"query": query, "take": 20, "skip": 0},
+    )
+    resp.raise_for_status()
+    items = resp.json()["searchResult"]["items"]
+    return [i["product"] for i in items if i["type"] == "product"]
 ```
 
 ---
@@ -1161,225 +1155,112 @@ Same as other authenticated requests.
 
 ---
 
-## Page Data API (GetAsJson)
+## Page Data API (GetAsJson) — removed
 
-Nemlig.com uses server-side rendering with a `GetAsJson=1` parameter to fetch page data as JSON for SPA navigation.
+Before the site rebuild (observed December 2026), `https://www.nemlig.com/<page-path>?GetAsJson=1&d=1` returned page data as
+JSON, including `Settings.TimeslotUtc`, `DeliveryZoneId` and product details. It now returns the
+server-rendered HTML page. Use the `productbff` endpoints instead:
+[Product Search](#product-search), [Product Details](#product-details-api) and [Timeslot](#timeslot).
 
-### Request Pattern
+The site also loads CMS and category pages from `productbff` (bearer only, same product shape as search):
 
-```http
-GET https://www.nemlig.com/<page-path>?GetAsJson=1&t=<timeslotUtc>&d=1
-```
-
-#### Query Parameters
-
-| Parameter | Description | Example |
-|-----------|-------------|---------|
-| `GetAsJson` | Flag to return JSON instead of HTML | `1` |
-| `t` | Timeslot UTC identifier | `2025120216-180-1020` |
-| `d` | Unknown flag (always 1) | `1` |
-
-### Response Structure
-
-```json
-{
-  "MetaData": {
-    "Id": "abea41a3-f951-4fe3-a703-e4b0d7164dfe",
-    "Name": "Basket",
-    "TemplateName": "Basket page",
-    "PageTitle": "Kurv - nemlig.com",
-    "MetaDescription": "...",
-    "AbsolutePath": "/basket",
-    "ResponseCode": 200
-  },
-  "Settings": {
-    "ZipCode": "1620",
-    "DeliveryZoneId": 1,
-    "TimeslotUtc": "2025120216-180-1020",
-    "UserId": "<user-id>",
-    "CombinedProductsAndSitecoreTimestamp": "j0gWvnwu-sP8MfX4u"
-  },
-  "content": [
-    {
-      "TemplateName": "productlistonerowspot",
-      "Heading": "Har du husket det hele?",
-      "ProductGroupId": "10040a7d-a9ed-4f0e-b1a2-0febd90427c1",
-      "TotalProducts": 44
-    }
-  ],
-  "aside": [
-    {
-      "TemplateName": "richtextspot",
-      "Name": "Trustpilot",
-      "Header": "",
-      "Text": "<h2>4,6 stjerner på Trustpilot</h2>"
-    }
-  ]
-}
-```
-
-### Common Page Paths
-
-| Path | Description |
-|------|-------------|
-| `/basket` | Shopping cart page |
-| `/har-du-husket` | "Have you forgotten?" upsell page |
-| `/checkout` | Checkout page |
+| Endpoint | Description |
+|----------|-------------|
+| `GET /productbff/api/v3/web/page?path=/tilbud&timeslotId=<id>` | CMS page, e.g. offers |
+| `GET /productbff/api/v3/web/categories/products?categoryPath=mejeri-og-aeg&skip=0&take=80&timeslotId=<id>` | Category page |
 
 ---
 
 ## Product Details API
 
-Product details are fetched using the GetAsJson pattern with the product URL path.
-
 ### Request
 
 ```http
-GET https://www.nemlig.com/<product-url>?GetAsJson=1&t=<timeslotUtc>&d=1
+GET https://webapi.prod.knl.nemlig.it/productbff/api/web/productDetails/<product-id>?timeslot=<timeslot-id>
 ```
 
 #### Example
 
 ```http
-GET https://www.nemlig.com/cocio-kakaomaelk-701025?GetAsJson=1&t=2025120216-180-1020&d=1
+GET https://webapi.prod.knl.nemlig.it/productbff/api/web/productDetails/701012
 ```
 
 ### Headers
 
-```
-Accept: application/json, text/plain, */*
-Authorization: Bearer <access_token>
-X-XSRF-TOKEN: <xsrf-token>
-X-Correlation-Id: <uuid4>
-Device-Size: desktop
-Platform: web
-Version: 11.201.0
-```
+Bearer token only, as for [Search](#search-api). `timeslot` is optional.
+
+Unknown IDs return `404` (RFC 7231 problem JSON).
 
 ### Response
 
-The response follows the standard GetAsJson structure with product-specific content:
-
 ```json
 {
-  "MetaData": {
-    "Id": "3437dc67-ff8b-4c33-a875-bf34dc84c8de",
-    "Name": "Cocio kakaomælk",
-    "TemplateName": "Product Detail Page",
-    "PageTitle": "Cocio kakaomælk - nemlig.com",
-    "MetaDescription": "Køb Cocio kakaomælk her på nemlig.com...",
-    "AbsolutePath": "/cocio-kakaomaelk-701025",
-    "ResponseCode": 200,
-    "CanonicalUrl": "https://www.nemlig.com/cocio-kakaomaelk-701025"
+  "product": {
+    "id": "701012",
+    "url": null,
+    "title": "Letmælk 1,5% øko.",
+    "brandName": "Arla",
+    "description": "1 l / Arla ØKO",
+    "price": 1395,
+    "priceOriginal": null,
+    "pricePerUnit": { "value": 1395, "unitType": "Volume" },
+    "certificates": [{ "type": "dkOrganic", "text": "Øko (dansk)" }],
+    "externalCertificates": [{ "type": "EuOrganic", "lines": ["..."] }],
+    "campaignLines": [],
+    "campaignLabel": null,
+    "availability": { "type": "Available", "nextAvailableDate": "0001-01-01T00:00:00Z", "reasonMessage": [] },
+    "tracking": { "item_category": "Mejeri-og-aeg", "item_category2": "Maelk", "item_brand": "Arla" },
+    "images": [
+      { "source": "https://product-images.nemlig.io/701012.webp", "accessibilityText": "..." },
+      { "source": "https://product-images.nemlig.io/701012_2.webp", "accessibilityText": "..." }
+    ],
+    "detailGeneral": "**Type:** Letmælk\n\n**Brand:** Arla\n\n**Emballage:** Karton (Gable-top)",
+    "detailDescription": "###### Arla økologisk letmælk  \nArla® ØKO økologisk dansk letmælk med 1,5% fedt. ...",
+    "detailDeclaration": [
+      {
+        "title": null,
+        "content": "Økologisk LETMÆLK 1,5% fedt. ... Pasteuriseret.",
+        "tableHeader": ["Næringsindhold pr. 100 ml", "", "%RI"],
+        "tableItems": [["Energi", "193 kJ / 46 Kcal", ""]],
+        "tableFootNotes": [],
+        "externalCertificates": []
+      }
+    ],
+    "breadcrumbs": [
+      { "title": "Mejeri og æg", "url": "/kategori/mejeri-og-aeg" },
+      { "title": "Mælk", "url": "/kategori/mejeri-og-aeg/maelk" },
+      { "title": "Letmælk", "url": "/kategori/mejeri-og-aeg/maelk/letmaelk" },
+      { "title": "Letmælk 1,5% øko.", "url": "/produkt/701012" }
+    ],
+    "tags": null,
+    "recommendations": null
   },
-  "Settings": {
-    "ZipCode": "1620",
-    "DeliveryZoneId": 1,
-    "TimeslotUtc": "2025120216-180-1020",
-    "UserId": "<user-id>"
-  },
-  "content": [
-    {
-      "TemplateName": "productdetailspot",
-      "Id": "701025",
-      "Name": "Cocio kakaomælk",
-      "Brand": "Cocio",
-      "Category": "Drikke",
-      "SubCategory": "Kakaomælk",
-      "Url": "cocio-kakaomaelk-701025",
-      "Price": 23.75,
-      "UnitPriceCalc": 39.58,
-      "UnitPriceLabel": "kr./l.",
-      "Description": "0,60 l / Classic",
-      "Text": "<p>Cocio Classic er den originale og elsket af mange...</p>",
-      "PrimaryImage": "https://www.nemlig.com/scommerce/images/cocio-kakaomaelk.jpg?i=ypu7z8Rf/701025",
-      "Availability": {
-        "IsDeliveryAvailable": true,
-        "IsAvailableInStock": true,
-        "DeliveryAvailabilityMessage": "",
-        "StockAvailabilityMessage": ""
-      },
-      "DiscountItem": false,
-      "Favorite": false,
-      "Labels": ["Produceret i Danmark"],
-      "Campaign": {
-        "MinQuantity": 3,
-        "MaxQuantity": 0,
-        "TotalPrice": 68.0,
-        "CampaignPrice": 68.0,
-        "Type": "ProductCampaignMixOffer",
-        "Code": "FM"
-      },
-      "Attributes": [
-        {"Name": "Smag", "Value": "Classic"},
-        {"Name": "Allergener", "Value": "Mælk"},
-        {"Name": "Mærkninger", "Value": "Produceret i Danmark"},
-        {"Name": "Brand", "Value": "Cocio"},
-        {"Name": "Type", "Value": "Kakaomælk"}
-      ],
-      "Media": [
-        {
-          "Url": "https://www.nemlig.com/scommerce/images/cocio-kakaomaelk.jpg?i=ypu7z8Rf/701025",
-          "IsPrimary": true,
-          "MediaType": "image",
-          "AltText": "Cocio kakaomælk"
-        }
-      ],
-      "DeclarationLabel": "<div class=\"declaration-label\">...</div>",
-      "Declarations": {
-        "Ingredients": "...",
-        "NutritionFacts": [
-          {"Name": "Energi", "Value": "276 kJ / 65 kcal"},
-          {"Name": "Fedt", "Value": "1,5 g"},
-          {"Name": "Kulhydrat", "Value": "10,3 g"},
-          {"Name": "Protein", "Value": "3,1 g"}
-        ]
-      },
-      "RelatedProducts": [...],
-      "AlternativeProducts": [...]
-    }
-  ],
-  "aside": [...]
+  "structuredData": { "@graph": ["..."] }
 }
 ```
 
 ### Key Product Detail Fields
 
-| Field | Type | Description |
-|-------|------|-------------|
-| `Id` | string | Product ID |
-| `Name` | string | Product name |
-| `Brand` | string | Brand name |
-| `Text` | string | HTML product description |
-| `Price` | number | Current price |
-| `UnitPriceCalc` | number | Price per unit |
-| `UnitPriceLabel` | string | Unit label (kr./l., kr./kg., etc.) |
-| `Attributes` | array | Key-value product attributes |
-| `Media` | array | Product images and videos |
-| `DeclarationLabel` | string | HTML nutritional label |
-| `Declarations` | object | Structured nutritional data |
-| `Campaign` | object | Active campaign/offer details |
-| `Availability` | object | Stock and delivery availability |
-| `RelatedProducts` | array | Similar products |
-| `AlternativeProducts` | array | Substitute products |
+Same core fields as [Product Search](#product-fields) (prices in øre), minus `unitOfMeasure` and
+`priceDiscount`, plus:
 
-### Product Attributes
+| Field | Description |
+|-------|-------------|
+| `brandName` | Brand |
+| `images[]` | All product images |
+| `detailGeneral` | Markdown `**Key:** Value` attribute lines |
+| `detailDescription` | Markdown marketing text |
+| `detailDeclaration[]` | `content` is the ingredients/declaration text; `tableItems` is the nutrition table |
+| `breadcrumbs[]` | Category path; the last entry is the product itself |
 
-Common attribute names in the `Attributes` array:
-
-| Attribute | Description |
-|-----------|-------------|
-| `Smag` | Flavor/taste variant |
-| `Allergener` | Allergen information |
-| `Mærkninger` | Labels/certifications |
-| `Brand` | Brand name |
-| `Type` | Product type |
-| `Oprindelse` | Country of origin |
-| `Opbevaring` | Storage instructions |
+The EAN is only available in `structuredData.@graph` (schema.org `Product` → `gtin`).
 
 ---
 
 ## Order History API
+
+> The rebuilt site loads order history from `productbff/api/web/orderHistory/orders/{open,delivered,featured,<id>}`
+> (seen in the frontend bundle, not yet verified with a logged-in session). The endpoints below are what the CLI uses.
 
 ### Get Order History List
 
