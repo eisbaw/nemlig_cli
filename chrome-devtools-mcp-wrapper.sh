@@ -17,4 +17,4 @@ export CHROME_PROFILE_DIR="$(pwd)/.chrome-profile"
 mkdir -p "$CHROME_PROFILE_DIR"
 
 # Pin to specific version for reproducibility (not @latest)
-npx chrome-devtools-mcp@0.10.1 --executablePath "$CHROMIUM_PATH" --userDataDir "$CHROME_PROFILE_DIR"
+npx chrome-devtools-mcp@1.16.0 --executablePath "$CHROMIUM_PATH" --userDataDir "$CHROME_PROFILE_DIR"
