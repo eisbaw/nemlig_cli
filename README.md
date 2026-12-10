@@ -89,7 +89,7 @@ The Chrome DevTools MCP integration is fully self-contained:
   - Pinned nixpkgs (nixos-25.05) for reproducibility
   - Node.js 22 and Chromium from nix
   - Project-local Chrome profile (`.chrome-profile/`) to avoid tainting global settings
-  - Pinned `chrome-devtools-mcp` version (0.10.1)
+  - Pinned `chrome-devtools-mcp` version (1.16.0)
 
 No global installation required - the wrapper script handles everything.
 
