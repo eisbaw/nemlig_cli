@@ -269,7 +269,7 @@ def save_gsheets_config(config: dict) -> None:
 def get_gsheets_service():
     """Get authenticated Google Sheets service."""
     if not GSHEETS_AVAILABLE:
-        raise RuntimeError("Google Sheets libraries not installed. Run: uv add google-api-python-client google-auth-oauthlib")
+        raise RuntimeError("Google Sheets libraries not installed. Run: uv sync --extra sheets")
 
     creds = None
 
@@ -1534,7 +1534,7 @@ def meal_plan_chat(auth: AuthTokens) -> int:
     """Run the AI meal planning chat interface."""
     if not ANTHROPIC_AVAILABLE:
         print("\n  Error: anthropic package not installed.")
-        print("  Run: uv add anthropic")
+        print("  Run: uv sync --extra ai")
         return 1
 
     api_key = get_anthropic_api_key()
@@ -2064,7 +2064,7 @@ def run_fridge_scanner(auth: AuthTokens | None = None) -> int:
 
     if not SCANNER_AVAILABLE:
         print("\n  Error: Scanner libraries not installed.")
-        print("  Run: uv add pyzbar opencv-python Pillow openfoodfacts")
+        print("  Run: uv sync --extra scanner")
         return 1
 
     # Check for Raspberry Pi AI Camera
